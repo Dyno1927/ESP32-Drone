@@ -55,3 +55,19 @@ refusals/disarm) all behaved correctly.
    props **off**, then `arm` + `test 1`…`test 4` and direction checks.
 3. **LiteWing Wi-Fi control** — phase B, deliberately not in this firmware;
    the app protocol gets checked against real traffic first.
+
+## Flight firmware flash (2026-12-11, later same day)
+
+`src/main.cpp` replaced with the full flight firmware (IMU + complementary
+attitude + PID/X-mixer + SoftAP/UDP CRTP+text + failsafes + battery ADC).
+
+- Build: SUCCESS — RAM 14.0%, Flash 61.7% (Wi-Fi stack included).
+- Flash: first attempt died at the esptool stub stage ("No serial data
+  received"); retry **SUCCESS**, hash verified, hard reset.
+- Serial (USB-powered, battery disconnected): `ping`→`pong` once,
+  `status`→ disarmed/flight-mode, motors 0% on GPIO12–15,
+  `throttle 20` disarmed→refused, `disarm`→motors off. All single-response.
+- `imu=NOT FOUND` at 0x68 and 0x69 — MPU6050 still not wired/powered.
+  Flight-arm correctly refuses until it's present + calibrated.
+- `volt` reads 0.44 V raw (no divider fitted to GPIO35); low-battery cutoff
+  stays OFF until `kBatteryDividerFitted=true` after fitting + calibration.

@@ -94,13 +94,22 @@ instant full-60% hit.
   confirm `--upload-port /dev/ttyUSB0`, and make sure nothing is holding
   GPIO12 high at reset.
 
-## What's deliberately NOT here yet
+## Flight firmware (current `src/main.cpp`)
 
-- No Wi-Fi / LiteWing app control in phase A. The app protocol needs
-  checking against real traffic before I write to it — that's phase B,
-  after the bench test passes.
-- No PID stabilisation, no mixing for flight. The IMU driver and motor
-  layer here are the pieces phase B/C build on.
+- IMU: MPU6050 (probes 0x68/0x69 — tie AD0→GND for a fixed 0x68), calibration,
+  complementary roll/pitch attitude, gyro yaw.
+- Control: PID roll/pitch/yaw + X-mixer, 250 Hz loop, arm-gated, ground
+  throttle cut, link-loss failsafe (1.5 s), IMU-fail disarm.
+- Wi-Fi: SoftAP `ESP32-Drone` / `12345678`, UDP 2399 — CRTP commander packets
+  (LiteWing/ESP-Drone family) or text `ARM`/`DISARM`/`ESTOP`/`PING`/
+  `SET <t% roll pitch yawrate>`. Serial `sticks ...` does the same on USB.
+- Battery: divider→GPIO35 reading shown in `status`/`volt`; cutoff enforced
+  only after fitting the divider + setting `kBatteryDividerFitted=true`.
+- Bench commands still work armed, in manual mode: `test <1-4>`, `m<n> <0-60>`,
+  `throttle <0-60>` (60% cap).
+- Not yet hardware-verified: IMU readout (not detected on the bench —
+  wire per `PinMapping.md`, VCC=3V3 only), motor currents/directions
+  (battery disconnected), app packet compatibility (capture first, props off).
 
 ## Project map
 
