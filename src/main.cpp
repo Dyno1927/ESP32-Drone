@@ -119,6 +119,7 @@ bool imuReady = false;
 bool imuCalibrated = false;
 bool imuStreamEnabled = false;
 uint8_t imuAddress = 0x68;
+uint8_t imuWhoAmI = 0;
 float motorTargetPercent[kMotorCount] = {0.0f, 0.0f, 0.0f, 0.0f};
 float motorOutputPercent[kMotorCount] = {0.0f, 0.0f, 0.0f, 0.0f};
 float accelOffsetG[3] = {0.0f, 0.0f, 0.0f};
@@ -147,6 +148,9 @@ String apSsidStr = "LiteWing_ESP32D001"; // replaced at boot with LiteWing_<MAC>
 uint32_t udpRxCount = 0;
 uint32_t lastArmRefuseMs = 0;
 uint32_t lastArmAttemptMs = 0;
+
+bool imuInit();
+void calibrateImu();
 
 // Phone browser controller served at http://192.168.43.42/ (no app install needed).
 const char INDEX_HTML[] PROGMEM = R"rawliteral(
@@ -243,6 +247,12 @@ bool armDrone()
         Serial.println("already armed");
         return true;
     }
+    if (!imuReady)
+    {
+        imuReady = imuInit(); // re-probe: module may have been wired after boot
+        if (imuReady)
+            calibrateImu();
+    }
     uint32_t nowMs = millis();
     auto refuse = [&](const char *msg) -> bool {
         if (nowMs - lastArmRefuseMs > 1000)
@@ -326,7 +336,13 @@ bool probeImuAddress(uint8_t address)
         return false;
     if (Wire.requestFrom(address, (uint8_t)1) != 1)
         return false;
-    return (uint8_t)Wire.read() == 0x68;
+    uint8_t who = (uint8_t)Wire.read();
+    if (who == 0x68 || who == 0x70) // 0x68 = MPU6050, 0x70 = MPU6500 (register-compatible here)
+    {
+        imuWhoAmI = who;
+        return true;
+    }
+    return false;
 }
 
 bool readImuRawSample(ImuSample &sample)
@@ -464,7 +480,11 @@ bool imuInit()
         imuAddress = 0x69; // AD0 high
     else
     {
-        Serial.printf("imu NOT FOUND at 0x68/0x69 - flight arm will refuse. Check VCC(3V3)/GND/SCL/SDA.\n");
+        if (millis() - lastArmRefuseMs > 1000)
+        {
+            lastArmRefuseMs = millis();
+            Serial.printf("imu NOT FOUND at 0x68/0x69 - flight arm will refuse. Check VCC(3V3)/GND/SCL/SDA.\n");
+        }
         return false;
     }
     if (!i2cWriteByte(0x6B, 0x00))
@@ -474,11 +494,76 @@ bool imuInit()
     i2cWriteByte(0x1A, 0x03); // DLPF ~43 Hz
     i2cWriteByte(0x1B, 0x08); // gyro +-1000 dps
     i2cWriteByte(0x1C, 0x08); // accel +-4 g
-    Serial.printf("imu MPU6050 ready at 0x%02X (+-4 g / +-1000 dps)\n", imuAddress);
+    Serial.printf("imu ready at 0x%02X WHO=0x%02X (%s, +-4 g / +-1000 dps)\n",
+                  imuAddress, imuWhoAmI, imuWhoAmI == 0x70 ? "MPU6500" : "MPU6050");
     return true;
 }
 
 // --- Flight control --------------------------------------------------------------
+// Diagnostic: scan a bus for ACKing addresses, then (re)try IMU init on the
+// configured pins. Swapped SCL/SDA shows up as ACKs only on the swapped bus.
+void scanI2cBus(int sdaPin, int sclPin, const char *label)
+{
+    Wire.end();
+    Wire.begin(sdaPin, sclPin, 400000);
+    delay(100);
+    Serial.printf("scan [%s] SDA=%d SCL=%d: ", label, sdaPin, sclPin);
+    bool found = false;
+    for (int addr = 8; addr < 120; addr++)
+    {
+        Wire.beginTransmission(addr);
+        if (Wire.endTransmission() == 0)
+        {
+            Serial.printf("ACK 0x%02X ", addr);
+            found = true;
+        }
+    }
+    Serial.println(found ? "" : "(nothing ACKs - check VCC/GND/pull-ups)");
+}
+
+void whoCommand()
+{
+    for (int attempt = 0; attempt < 2; attempt++)
+    {
+        uint32_t speed = (attempt == 0) ? 400000 : 100000;
+        Wire.end();
+        Wire.begin(kI2cSdaPin, kI2cSclPin, speed);
+        delay(50);
+        Serial.printf("who @ %lu Hz:\n", (unsigned long)speed);
+        const uint8_t addrs[2] = {0x68, 0x69};
+        for (int a = 0; a < 2; a++)
+        {
+            uint8_t address = addrs[a];
+            Wire.beginTransmission(address);
+            Wire.write(0x75);
+            uint8_t err = Wire.endTransmission(false);
+            uint8_t n = Wire.requestFrom(address, (uint8_t)1);
+            int val = -1;
+            if (n >= 1)
+                val = Wire.read();
+            Serial.printf("  addr 0x%02X write_err=%d req_bytes=%d who=%d (0x%02X)\n",
+                          address, err, n, val, (uint8_t)(val < 0 ? 0 : val));
+        }
+    }
+    Wire.end();
+    Wire.begin(kI2cSdaPin, kI2cSclPin, 400000);
+    delay(50);
+}
+
+void scanImuBuses()
+{
+    bool wasReady = imuReady;
+    scanI2cBus(kI2cSdaPin, kI2cSclPin, "configured");
+    scanI2cBus(kI2cSclPin, kI2cSdaPin, "swapped SCL/SDA");
+    Wire.end();
+    Wire.begin(kI2cSdaPin, kI2cSclPin, 400000);
+    delay(50);
+    imuReady = imuInit();
+    if (imuReady && !wasReady)
+        calibrateImu();
+    if (!imuReady)
+        Serial.println("scan done: IMU not usable on configured pins - if ACKs appeared only on swapped bus, cross SCL/SDA wires at the ESP32 end");
+}
 float clampFloat(float v, float lo, float hi)
 {
     if (v < lo)
@@ -561,7 +646,8 @@ void printHelp()
     Serial.println("  test <1-4>              bench: one motor 25% for 3 s (armed, manual mode)");
     Serial.println("  m<n> <0-60>            bench: one motor (armed, manual mode)");
     Serial.println("  throttle <0-60>        bench: all motors (armed, manual mode)");
-    Serial.println("  imu / imu stream        IMU sample / stream 10 Hz");
+    Serial.println("  imu / imu stream        IMU sample / stream 10 Hz (re-probes if not found at boot)");
+    Serial.println("  scan                    I2C scan: configured pins + swapped SCL/SDA diagnostic");
     Serial.println("  calibrate               re-zero IMU (disarmed, level, still ~2 s)");
     Serial.println("wifi: join LiteWing_<MAC> AP (pass 12345678), drone UDP port 2390 (2399 also listened).");
     Serial.println("web: open http://192.168.43.42/ in phone browser for joystick controller.");
@@ -747,6 +833,14 @@ void handleCommand(String rawLine)
         Serial.printf("test motor %ld: %.0f%% for %.1f s, then auto-stop. `disarm` stops now.\n",
                       parsed, (double)kTestThrottlePercent, (double)kTestDurationMs / 1000.0);
     }
+    else if (cmd == "scan")
+    {
+        scanImuBuses();
+    }
+    else if (cmd == "who")
+    {
+        whoCommand();
+    }
     else if (cmd == "imu")
     {
         if (arg == "stream")
@@ -764,7 +858,13 @@ void handleCommand(String rawLine)
         else if (arg.length() == 0)
         {
             if (!imuReady)
-                Serial.println("imu not ready - see boot messages, check wiring");
+            {
+                imuReady = imuInit(); // re-probe: wiring may have been fixed after boot
+                if (imuReady)
+                    calibrateImu();
+            }
+            if (!imuReady)
+                Serial.println("imu not ready after re-probe - try `scan` (checks normal + swapped SCL/SDA)");
             else
                 printSingleImuSample();
         }

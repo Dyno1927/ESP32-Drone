@@ -138,3 +138,11 @@ browser controller at http://192.168.43.42/ (WebServer, pad + sliders +
 /arm /disarm /set endpoints). Laptop-over-Wi-Fi test: page serves,
 `/arm`→ERR (IMU unwired, correct), `/set` disarmed→ERR, `/disarm`→OK.
 Rebuilt/reflashed SUCCESS (hash verified).
+
+IMU detection fix: bus scan ACKed 0x68 on SDA21/SCL22 (wiring/power/AD0 all
+correct, module LED lit), but WHO_AM_I read 0x70 at both 400 kHz and
+100 kHz — the module is an MPU6500 (register-compatible for accel/gyro),
+not an MPU6050 despite the silkscreen. Probe now accepts WHO 0x68/0x70.
+Also added `scan`/`who` serial diagnostics and IMU re-probe on `imu`/`arm`
+(previously probe ran only at boot). Rebuilt/reflashed SUCCESS; `status`
+now shows `imu=ready(cal=yes addr=0x68)`, attitude ~0 deg level.
