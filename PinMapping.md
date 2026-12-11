@@ -3,6 +3,10 @@
 Board: ESP32 DevKit V1 (30-pin), CP210x USB. Firmware constants live at the
 top of `src/main.cpp`.
 
+> Companion: `HardwareAudit.md` is the later, gate-based audit (battery
+> verdicts, corrected diagrams, test gates G0–G8). Where the two differ,
+> the audit wins.
+
 ## Motors (brushed, low-side MOSFET switching)
 
 | Motor | Position (per wiring diagram) | ESP32 GPIO | MOSFET gate | Prop direction* |

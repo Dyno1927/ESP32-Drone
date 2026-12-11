@@ -107,3 +107,6 @@ instant full-60% hit.
 - `platformio.ini` — esp32dev + Arduino @ espressif32 6.9.0, monitor 115200
 - `src/main.cpp` — bench firmware: safe motor PWM, serial commands, MPU6050
 - `PinMapping.md` — every wire, plus the parts the diagram forgot
+- `HardwareAudit.md` — full pre-flight audit: battery verdicts, corrected
+  diagrams, ESP-Drone/LiteWing compatibility, firmware architecture, test gates
+- `TestResults.md` — phase A build/flash/serial verification log
