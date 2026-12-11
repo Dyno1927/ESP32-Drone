@@ -11,10 +11,10 @@
 // packets plus a simple text protocol on the same port - see help).
 
 #include <Arduino.h>
-#include <Wire.h>
+#include <WebServer.h>
 #include <WiFi.h>
 #include <WiFiUdp.h>
-#include <WebServer.h>
+#include <Wire.h>
 
 #include <math.h>
 #include <stdlib.h>
@@ -37,10 +37,12 @@ constexpr float kFlightMaxDutyPercent = 90.0f; // stick 100% -> this duty
 constexpr float kGroundCutoffPercent = 3.0f;   // below this: motors 0
 constexpr float kMaxStickAngleDeg = 30.0f;
 constexpr float kMaxYawRateDps = 180.0f;
+constexpr float kMaxAltitudeM = 1.52f;   // HARD CEILING: 5 ft school-demo limit
+constexpr float kAltitudeResetM = 1.20f; // ceiling releases below this estimate
 // IMU axis signs (IMU assumed X-forward/Y-left/Z-up; flip if bench test shows inverted)
-constexpr float kGyroRollSign = 1.0f;  // gx -> roll-right rate
+constexpr float kGyroRollSign = 1.0f;   // gx -> roll-right rate
 constexpr float kGyroPitchSign = -1.0f; // gy -> pitch-up rate
-constexpr float kGyroYawSign = 1.0f;   // gz -> yaw-CCW rate
+constexpr float kGyroYawSign = 1.0f;    // gz -> yaw-CCW rate
 // CRTP (app) sign conversion to our frame (pitch+ = nose-up here)
 constexpr float kCrtpRollSign = 1.0f;
 constexpr float kCrtpPitchSign = -1.0f;
@@ -87,7 +89,9 @@ struct PidAxis
     float kp = 0.0f, ki = 0.0f, kd = 0.0f, outLimit = 35.0f;
     float integral = 0.0f;
     PidAxis(float kp_, float ki_, float kd_, float outLimit_)
-        : kp(kp_), ki(ki_), kd(kd_), outLimit(outLimit_), integral(0.0f) {}
+        : kp(kp_), ki(ki_), kd(kd_), outLimit(outLimit_), integral(0.0f)
+    {
+    }
     void reset()
     {
         integral = 0.0f;
@@ -124,13 +128,16 @@ float motorTargetPercent[kMotorCount] = {0.0f, 0.0f, 0.0f, 0.0f};
 float motorOutputPercent[kMotorCount] = {0.0f, 0.0f, 0.0f, 0.0f};
 float accelOffsetG[3] = {0.0f, 0.0f, 0.0f};
 float gyroOffsetDps[3] = {0.0f, 0.0f, 0.0f};
-float attitudeRollDeg = 0.0f; // + = rolled right
-float attitudePitchDeg = 0.0f; // + = nose up
-float attitudeYawDeg = 0.0f; // gyro-integrated only, drifts (no compass)
+float attitudeRollDeg = 0.0f;    // + = rolled right
+float attitudePitchDeg = 0.0f;   // + = nose up
+float attitudeYawDeg = 0.0f;     // gyro-integrated only, drifts (no compass)
+float estimatedAltitudeM = 0.0f; // IMU vertical estimate, zeroed at arm (no baro/ToF fitted)
+float verticalVelocityMps = 0.0f;
+bool ceilingCutActive = false;
 bool attitudeValid = false;
 float stickThrustPercent = 0.0f;
 float stickRollDeg = 0.0f;
-float stickPitchDeg = 0.0f; // + = nose up
+float stickPitchDeg = 0.0f;   // + = nose up
 float stickYawRateDps = 0.0f; // + = nose left (CCW from above)
 float batteryVolts = 0.0f;
 uint32_t lastCommandMs = 0;
@@ -173,6 +180,7 @@ button{font-size:20px;padding:12px 24px;margin:6px;border-radius:10px;border:0}
 <div class="row">Yaw <span id="yv">0</span><br><input id="yaw" type="range" min="-180" max="180" value="0"></div>
 <div><button id="armBtn">ARM</button><button id="disBtn">DISARM</button></div>
 <div id="stat">not armed - tap ARM (needs IMU wired + calibrated)</div>
+<div id="alt">alt 0.00 m (limit 1.52 m / 5 ft)</div>
 <script>
 var armed=false,t=0,r=0,p=0,y=0;
 var pad=document.getElementById('pad'),knob=document.getElementById('knob'),stat=document.getElementById('stat');
@@ -189,6 +197,7 @@ document.getElementById('yaw').addEventListener('input',function(e){y=+e.target.
 document.getElementById('armBtn').onclick=function(){fetch('/arm').then(function(x){return x.text();}).then(function(s){stat.textContent=s;armed=s.indexOf('OK')===0;});};
 document.getElementById('disBtn').onclick=function(){armed=false;t=0;document.getElementById('thr').value=0;document.getElementById('tv').textContent='0';fetch('/disarm').then(function(x){return x.text();}).then(function(s){stat.textContent=s;});};
 setInterval(function(){if(armed){fetch('/set?t='+t+'&r='+r+'&p='+p+'&y='+y).catch(function(){});}},100);
+setInterval(function(){fetch('/alt').then(function(x){return x.text();}).then(function(s){document.getElementById('alt').textContent=s;}).catch(function(){});},500);
 </script></body></html>
 )rawliteral";
 
@@ -254,7 +263,8 @@ bool armDrone()
             calibrateImu();
     }
     uint32_t nowMs = millis();
-    auto refuse = [&](const char *msg) -> bool {
+    auto refuse = [&](const char *msg) -> bool
+    {
         if (nowMs - lastArmRefuseMs > 1000)
         {
             lastArmRefuseMs = nowMs;
@@ -271,13 +281,16 @@ bool armDrone()
         if (nowMs - lastArmRefuseMs > 1000)
         {
             lastArmRefuseMs = nowMs;
-            Serial.printf("arm refused: not level (roll=%.1f pitch=%.1f)\n",
-                          (double)attitudeRollDeg, (double)attitudePitchDeg);
+            Serial.printf("arm refused: not level (roll=%.1f pitch=%.1f)\n", (double)attitudeRollDeg,
+                          (double)attitudePitchDeg);
         }
         return false;
     }
     armedState = true;
     manualMode = false;
+    estimatedAltitudeM = 0.0f;
+    verticalVelocityMps = 0.0f;
+    ceilingCutActive = false;
     digitalWrite(kBuiltInLedPin, HIGH);
     Serial.println("ARMED - send sticks (serial `sticks ...` or app). Motors stay 0 below 3% throttle.");
     return true;
@@ -353,7 +366,8 @@ bool readImuRawSample(ImuSample &sample)
         return false;
     if (Wire.requestFrom(imuAddress, (uint8_t)14) != 14)
         return false;
-    auto readInt16 = []() -> int16_t {
+    auto readInt16 = []() -> int16_t
+    {
         uint8_t hi = (uint8_t)Wire.read();
         uint8_t lo = (uint8_t)Wire.read();
         return (int16_t)(((uint16_t)hi << 8) | lo);
@@ -382,7 +396,7 @@ bool readImuCalibratedSample(ImuSample &sample)
 void updateAttitude(const ImuSample &sample, float dt)
 {
     float ax = sample.accelG[0], ay = sample.accelG[1], az = sample.accelG[2];
-    float accelRoll = -atan2f(ay, az) * 57.29578f; // + = rolled right
+    float accelRoll = -atan2f(ay, az) * 57.29578f;                        // + = rolled right
     float accelPitch = atan2f(-ax, sqrtf(ay * ay + az * az)) * 57.29578f; // + = nose up
     float gyroRoll = sample.gyroDps[0] * kGyroRollSign;
     float gyroPitch = sample.gyroDps[1] * kGyroPitchSign;
@@ -411,8 +425,8 @@ void printImuSample(const ImuSample &sample)
                   "roll=%.1f pitch=%.1f yaw=%.1f deg\n",
                   (double)sample.accelG[0], (double)sample.accelG[1], (double)sample.accelG[2],
                   (double)sample.gyroDps[0], (double)sample.gyroDps[1], (double)sample.gyroDps[2],
-                  (double)sample.temperatureC,
-                  (double)attitudeRollDeg, (double)attitudePitchDeg, (double)attitudeYawDeg);
+                  (double)sample.temperatureC, (double)attitudeRollDeg, (double)attitudePitchDeg,
+                  (double)attitudeYawDeg);
 }
 
 void printSingleImuSample()
@@ -468,8 +482,8 @@ void calibrateImu()
     accelOffsetG[2] -= 1.0f;
     attitudeValid = false; // re-seed from accel on next read
     imuCalibrated = true;
-    Serial.printf("imu calibrated from %d samples. gyro offsets[dps] x=%.2f y=%.2f z=%.2f\n",
-                  goodSamples, (double)gyroOffsetDps[0], (double)gyroOffsetDps[1], (double)gyroOffsetDps[2]);
+    Serial.printf("imu calibrated from %d samples. gyro offsets[dps] x=%.2f y=%.2f z=%.2f\n", goodSamples,
+                  (double)gyroOffsetDps[0], (double)gyroOffsetDps[1], (double)gyroOffsetDps[2]);
 }
 
 bool imuInit()
@@ -494,8 +508,8 @@ bool imuInit()
     i2cWriteByte(0x1A, 0x03); // DLPF ~43 Hz
     i2cWriteByte(0x1B, 0x08); // gyro +-1000 dps
     i2cWriteByte(0x1C, 0x08); // accel +-4 g
-    Serial.printf("imu ready at 0x%02X WHO=0x%02X (%s, +-4 g / +-1000 dps)\n",
-                  imuAddress, imuWhoAmI, imuWhoAmI == 0x70 ? "MPU6500" : "MPU6050");
+    Serial.printf("imu ready at 0x%02X WHO=0x%02X (%s, +-4 g / +-1000 dps)\n", imuAddress, imuWhoAmI,
+                  imuWhoAmI == 0x70 ? "MPU6500" : "MPU6050");
     return true;
 }
 
@@ -541,8 +555,8 @@ void whoCommand()
             int val = -1;
             if (n >= 1)
                 val = Wire.read();
-            Serial.printf("  addr 0x%02X write_err=%d req_bytes=%d who=%d (0x%02X)\n",
-                          address, err, n, val, (uint8_t)(val < 0 ? 0 : val));
+            Serial.printf("  addr 0x%02X write_err=%d req_bytes=%d who=%d (0x%02X)\n", address, err, n, val,
+                          (uint8_t)(val < 0 ? 0 : val));
         }
     }
     Wire.end();
@@ -562,7 +576,8 @@ void scanImuBuses()
     if (imuReady && !wasReady)
         calibrateImu();
     if (!imuReady)
-        Serial.println("scan done: IMU not usable on configured pins - if ACKs appeared only on swapped bus, cross SCL/SDA wires at the ESP32 end");
+        Serial.println("scan done: IMU not usable on configured pins - if ACKs appeared only on swapped bus, cross "
+                       "SCL/SDA wires at the ESP32 end");
 }
 float clampFloat(float v, float lo, float hi)
 {
@@ -599,6 +614,19 @@ void controlTick(uint32_t nowMs)
         return;
     }
     updateAttitude(sample, dt);
+    {
+        // Vertical altitude estimate: accel rotated to earth-up, minus gravity,
+        // integrated with leak (bounds drift; short-flight estimate only).
+        float rollRad = attitudeRollDeg * 0.0174533f;
+        float pitchRad = attitudePitchDeg * 0.0174533f;
+        float specUpG = sample.accelG[0] * (-sinf(pitchRad)) + sample.accelG[1] * (sinf(rollRad)) +
+                        sample.accelG[2] * (cosf(pitchRad) * cosf(rollRad));
+        float vertAccel = (specUpG - 1.0f) * 9.81f;
+        verticalVelocityMps += vertAccel * dt;
+        verticalVelocityMps *= (1.0f - 0.5f * dt);
+        estimatedAltitudeM += verticalVelocityMps * dt;
+        estimatedAltitudeM *= (1.0f - 0.3f * dt);
+    }
     if (!armedState || manualMode)
         return;
 
@@ -608,6 +636,16 @@ void controlTick(uint32_t nowMs)
         pitchPid.reset();
         yawPid.reset();
         setAllMotorsImmediate(0.0f);
+        return;
+    }
+
+    if (estimatedAltitudeM > kMaxAltitudeM)
+        ceilingCutActive = true;
+    else if (estimatedAltitudeM < kAltitudeResetM)
+        ceilingCutActive = false;
+    if (ceilingCutActive)
+    {
+        setAllMotorsImmediate(0.0f); // hard 5 ft ceiling: cut thrust until estimate falls
         return;
     }
 
@@ -642,7 +680,8 @@ void printHelp()
     Serial.println("  help / status / ping / volt");
     Serial.println("  arm                    flight-arm (needs IMU ready + calibrated + level)");
     Serial.println("  disarm | stop | estop  motors off now");
-    Serial.println("  sticks <t% r> <p> <y>  flight setpoint, e.g. `sticks 40 0 0 0` (+ = roll right / nose up / yaw left)");
+    Serial.println(
+        "  sticks <t% r> <p> <y>  flight setpoint, e.g. `sticks 40 0 0 0` (+ = roll right / nose up / yaw left)");
     Serial.println("  test <1-4>              bench: one motor 25% for 3 s (armed, manual mode)");
     Serial.println("  m<n> <0-60>            bench: one motor (armed, manual mode)");
     Serial.println("  throttle <0-60>        bench: all motors (armed, manual mode)");
@@ -658,20 +697,19 @@ void printHelp()
 
 void printStatus()
 {
-    Serial.printf("armed=%s mode=%s imu=%s(cal=%s addr=0x%02X) link=%s\n",
-                  armedState ? "yes" : "no",
-                  manualMode ? "manual" : "flight",
-                  imuReady ? "ready" : "NOT FOUND", imuCalibrated ? "yes" : "no", imuAddress,
-                  hasLink ? "seen" : "never");
-    Serial.printf("attitude roll=%.1f pitch=%.1f yaw=%.1f deg | sticks t=%.0f%% r=%.1f p=%.1f y=%.1f\n",
-                  (double)attitudeRollDeg, (double)attitudePitchDeg, (double)attitudeYawDeg,
-                  (double)stickThrustPercent, (double)stickRollDeg, (double)stickPitchDeg, (double)stickYawRateDps);
+    Serial.printf("armed=%s mode=%s imu=%s(cal=%s addr=0x%02X) link=%s\n", armedState ? "yes" : "no",
+                  manualMode ? "manual" : "flight", imuReady ? "ready" : "NOT FOUND", imuCalibrated ? "yes" : "no",
+                  imuAddress, hasLink ? "seen" : "never");
+    Serial.printf("attitude roll=%.1f pitch=%.1f yaw=%.1f deg | sticks t=%.0f%% r=%.1f p=%.1f y=%.1f | alt=%.2f m "
+                  "(ceil %.2f%s)\n",
+                  (double)attitudeRollDeg, (double)attitudePitchDeg, (double)attitudeYawDeg, (double)stickThrustPercent,
+                  (double)stickRollDeg, (double)stickPitchDeg, (double)stickYawRateDps, (double)estimatedAltitudeM,
+                  (double)kMaxAltitudeM, ceilingCutActive ? " CUT" : "");
     for (uint8_t i = 0; i < kMotorCount; i++)
-        Serial.printf("  motor %d: target=%.0f%% output=%.0f%% (gpio %d)\n",
-                      i + 1, motorTargetPercent[i], motorOutputPercent[i], kMotorPins[i]);
+        Serial.printf("  motor %d: target=%.0f%% output=%.0f%% (gpio %d)\n", i + 1, motorTargetPercent[i],
+                      motorOutputPercent[i], kMotorPins[i]);
     Serial.printf("battery=%.2f V%s (warn %.1f, cutoff %.1f%s) | wifi AP %s udp/%d ip %s | uptime_ms=%lu\n",
-                  (double)batteryVolts,
-                  kBatteryDividerFitted ? "" : " raw-reading-divider-not-fitted",
+                  (double)batteryVolts, kBatteryDividerFitted ? "" : " raw-reading-divider-not-fitted",
                   (double)kLowBatWarnVolts, (double)kLowBatCutoffVolts,
                   kBatteryDividerFitted ? "-enforced" : "-cutoff OFF until divider fitted (kBatteryDividerFitted)",
                   apSsidStr.c_str(), kUdpPort, WiFi.softAPIP().toString().c_str(), (unsigned long)millis());
@@ -780,8 +818,8 @@ void handleCommand(String rawLine)
             return;
         applyStickSetpoint(t, r, p, y);
         Serial.printf("sticks t=%.0f%% r=%.1f p=%.1f y=%.1f (repeat within %lu ms or failsafe disarms)\n",
-                      (double)stickThrustPercent, (double)stickRollDeg, (double)stickPitchDeg,
-                      (double)stickYawRateDps, (unsigned long)kLinkTimeoutMs);
+                      (double)stickThrustPercent, (double)stickRollDeg, (double)stickPitchDeg, (double)stickYawRateDps,
+                      (unsigned long)kLinkTimeoutMs);
     }
     else if (cmd == "throttle" || cmd == "all")
     {
@@ -830,8 +868,8 @@ void handleCommand(String rawLine)
         motorTest.startedMs = millis();
         motorTest.active = true;
         motorTargetPercent[motorTest.motorIndex] = kTestThrottlePercent;
-        Serial.printf("test motor %ld: %.0f%% for %.1f s, then auto-stop. `disarm` stops now.\n",
-                      parsed, (double)kTestThrottlePercent, (double)kTestDurationMs / 1000.0);
+        Serial.printf("test motor %ld: %.0f%% for %.1f s, then auto-stop. `disarm` stops now.\n", parsed,
+                      (double)kTestThrottlePercent, (double)kTestDurationMs / 1000.0);
     }
     else if (cmd == "scan")
     {
@@ -921,15 +959,16 @@ void pollUdpFrom(WiFiUDP &sock)
     udpRxCount++;
     if (((buf[0] & 0xF0) == 0xF0) || udpRxCount <= 10 || (udpRxCount % 100 == 0))
     {
-        Serial.printf("UDP rx #%lu from %s:%d len=%d hdr=0x%02X data=",
-                      (unsigned long)udpRxCount, remoteIp.toString().c_str(), remotePort, len, buf[0]);
+        Serial.printf("UDP rx #%lu from %s:%d len=%d hdr=0x%02X data=", (unsigned long)udpRxCount,
+                      remoteIp.toString().c_str(), remotePort, len, buf[0]);
         int show = len < 24 ? len : 24;
         for (int i = 0; i < show; i++)
             Serial.printf("%02X ", buf[i]);
         Serial.println();
     }
 
-    auto sendRaw = [&](const uint8_t *data, int n) {
+    auto sendRaw = [&](const uint8_t *data, int n)
+    {
         sock.beginPacket(remoteIp, remotePort);
         sock.write(data, n);
         sock.endPacket();
@@ -965,7 +1004,7 @@ void pollUdpFrom(WiFiUDP &sock)
         {
             uint8_t resp[33];
             memset(resp, 0, sizeof(resp));
-            resp[0] = buf[0]; // mirror request header, as Crazyflie crtpservice reuses the packet
+            resp[0] = buf[0];                      // mirror request header, as Crazyflie crtpservice reuses the packet
             const char *id = "Bitcraze Crazyflie"; // exact string clients check for
             memcpy(resp + 1, id, strlen(id));
             uint32_t sum = 0;
@@ -1077,7 +1116,8 @@ void setup()
     Serial.println();
     Serial.println("=== ESP32-Drone flight firmware ===");
     Serial.println("Motors OFF until armed. Type `help`.");
-    Serial.println("Bench motors: `arm` then `test 1`. Flight: `arm` then `sticks ...` (repeat), or phone app via Wi-Fi.");
+    Serial.println(
+        "Bench motors: `arm` then `test 1`. Flight: `arm` then `sticks ...` (repeat), or phone app via Wi-Fi.");
 
     Wire.begin(kI2cSdaPin, kI2cSclPin, 400000);
     imuReady = imuInit();
@@ -1090,8 +1130,8 @@ void setup()
         if (WiFi.softAPmacAddress(mac) && (mac[0] | mac[1] | mac[2] | mac[3] | mac[4] | mac[5]))
         {
             char ssidBuf[24];
-            snprintf(ssidBuf, sizeof(ssidBuf), "LiteWing_%02X%02X%02X%02X%02X%02X",
-                     mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+            snprintf(ssidBuf, sizeof(ssidBuf), "LiteWing_%02X%02X%02X%02X%02X%02X", mac[0], mac[1], mac[2], mac[3],
+                     mac[4], mac[5]);
             apSsidStr = ssidBuf;
         }
     }
@@ -1102,22 +1142,36 @@ void setup()
     udp.begin(kUdpPort);
     udpAlt.begin(kUdpAltPort);
     webServer.on("/", HTTP_GET, []() { webServer.send(200, "text/html", INDEX_HTML); });
-    webServer.on("/arm", HTTP_GET, []() {
-        bool ok = armDrone();
-        webServer.send(200, "text/plain", ok ? "OK ARMED" : "ERR arm refused (imu/cal/level)");
-    });
-    webServer.on("/disarm", HTTP_GET, []() {
-        disarmDrone("web command");
-        webServer.send(200, "text/plain", "OK DISARMED");
-    });
-    webServer.on("/set", HTTP_GET, []() {
-        float t = webServer.hasArg("t") ? webServer.arg("t").toFloat() : 0.0f;
-        float r = webServer.hasArg("r") ? webServer.arg("r").toFloat() : 0.0f;
-        float p = webServer.hasArg("p") ? webServer.arg("p").toFloat() : 0.0f;
-        float y = webServer.hasArg("y") ? webServer.arg("y").toFloat() : 0.0f;
-        handleLinkSetpoint(t, r, p, y, false);
-        webServer.send(200, "text/plain", armedState ? "OK" : "ERR not armed");
-    });
+    webServer.on("/arm", HTTP_GET,
+                 []()
+                 {
+                     bool ok = armDrone();
+                     webServer.send(200, "text/plain", ok ? "OK ARMED" : "ERR arm refused (imu/cal/level)");
+                 });
+    webServer.on("/disarm", HTTP_GET,
+                 []()
+                 {
+                     disarmDrone("web command");
+                     webServer.send(200, "text/plain", "OK DISARMED");
+                 });
+    webServer.on("/alt", HTTP_GET,
+                 []()
+                 {
+                     char buf[64];
+                     snprintf(buf, sizeof(buf), "ALT %.2f m (limit %.2f m)%s", (double)estimatedAltitudeM,
+                              (double)kMaxAltitudeM, ceilingCutActive ? " CEILING CUT" : "");
+                     webServer.send(200, "text/plain", buf);
+                 });
+    webServer.on("/set", HTTP_GET,
+                 []()
+                 {
+                     float t = webServer.hasArg("t") ? webServer.arg("t").toFloat() : 0.0f;
+                     float r = webServer.hasArg("r") ? webServer.arg("r").toFloat() : 0.0f;
+                     float p = webServer.hasArg("p") ? webServer.arg("p").toFloat() : 0.0f;
+                     float y = webServer.hasArg("y") ? webServer.arg("y").toFloat() : 0.0f;
+                     handleLinkSetpoint(t, r, p, y, false);
+                     webServer.send(200, "text/plain", armedState ? "OK" : "ERR not armed");
+                 });
     webServer.begin();
     Serial.println("web controller at http://192.168.43.42/");
     Serial.printf("wifi AP %s (pass %s) ip %s udp/%d (+%d) - join it, then open LiteWing app or send UDP text SET\n",

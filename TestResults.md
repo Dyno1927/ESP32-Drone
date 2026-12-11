@@ -146,3 +146,13 @@ not an MPU6050 despite the silkscreen. Probe now accepts WHO 0x68/0x70.
 Also added `scan`/`who` serial diagnostics and IMU re-probe on `imu`/`arm`
 (previously probe ran only at boot). Rebuilt/reflashed SUCCESS; `status`
 now shows `imu=ready(cal=yes addr=0x68)`, attitude ~0 deg level.
+
+Altitude ceiling: hardcoded `kMaxAltitudeM = 1.52` (5 ft) school-demo limit.
+Vertical acceleration (accel rotated to earth-up minus gravity) is integrated
+with leak into an altitude estimate, zeroed at arm; above 1.52 m estimated,
+thrust is cut until the estimate falls below 1.20 m. No barometer/ToF is
+fitted, so this is an inertial estimate, not a measured altitude. Altitude
+shows in serial `status` and on the web page (`/alt`, polled 2 Hz).
+Rebuilt/reflashed SUCCESS; serial `alt=-0.00 m (ceil 1.52)` on the ground;
+laptop Wi-Fi test: `/arm` OK (IMU now detected), `/set` OK, `/alt` OK,
+`/disarm` OK.

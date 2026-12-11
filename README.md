@@ -100,6 +100,10 @@ instant full-60% hit.
   complementary roll/pitch attitude, gyro yaw.
 - Control: PID roll/pitch/yaw + X-mixer, 250 Hz loop, arm-gated, ground
   throttle cut, link-loss failsafe (1.5 s), IMU-fail disarm.
+- Ceiling: hardcoded 1.52 m (5 ft) estimated-altitude cut (`kMaxAltitudeM`;
+  IMU vertical integration zeroed at arm, releases below 1.20 m estimate).
+  No barometer/ToF fitted, so this is an inertial estimate — keep the
+  school demo low regardless.
 - Wi-Fi: SoftAP `LiteWing_<MAC>` (generated at boot) / `12345678` at AP IP
   **192.168.43.42** (the hardcoded LiteWing/ESP-Drone client URI), UDP drone port **2390** (2399 also
   listened on) — CRTP commander + link-echo packets with ESP-Drone 1-byte
