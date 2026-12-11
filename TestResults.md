@@ -90,4 +90,16 @@ Rebuilt + reflashed SUCCESS (hash verified); serial sanity clean
 (ping/status/imu-refusal/disarm all single-response). Live app-link
 retest is with the phone on the AP — a laptop-side python echo probe
 (`/tmp/opencode/udp_link_test.py`) is ready if needed; not run because
-the laptop's Wi-Fi is on the home network, not the drone AP.
+the laptop's Wi-Fi is on the home network, not the drone AP).
+
+Second link attempt: AP renamed to the official `LiteWing_<MAC>` pattern
+(password unchanged) and firmware gained UDP packet logging
+(`UDP rx ...` serial lines + `udp_packets_received` in `status`).
+Rebuilt/reflashed SUCCESS; serial `status` confirms AP
+`LiteWing_B8BB11844DC1` @ 192.168.4.1:2390, `udp_packets_received=0`.
+A 45 s pyserial capture produced zero UDP logs — but also a 39 MB log
+from a pyserial chunk-duplication artifact on this host/port (impossible
+over a 115200 baud wire); a raw-termios probe read the same port clean
+(0 bytes idle). The capture window also likely expired before the phone
+could join the renamed AP and tap Link. Retest uses raw capture with the
+phone pre-joined and ready.

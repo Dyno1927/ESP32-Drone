@@ -141,6 +141,8 @@ MotorTestState motorTest;
 String serialBuffer;
 WiFiUDP udp;
 WiFiUDP udpAlt;
+String apSsidStr = "LiteWing_ESP32D001"; // replaced at boot with LiteWing_<MAC>
+uint32_t udpRxCount = 0;
 
 // --- Motors --------------------------------------------------------------------
 uint32_t percentToDuty(float percent)
@@ -510,7 +512,7 @@ void printHelp()
     Serial.println("  throttle <0-60>        bench: all motors (armed, manual mode)");
     Serial.println("  imu / imu stream        IMU sample / stream 10 Hz");
     Serial.println("  calibrate               re-zero IMU (disarmed, level, still ~2 s)");
-    Serial.println("wifi: join ESP32-Drone (pass 12345678), drone UDP port 2390 (2399 also listened).");
+    Serial.println("wifi: join LiteWing_<MAC> AP (pass 12345678), drone UDP port 2390 (2399 also listened).");
     Serial.println("  CRTP commander packets (app) or text: ARM, DISARM, ESTOP, PING,");
     Serial.println("  SET <t% roll pitch yawrate>   e.g. SET 40 0 0 0");
     Serial.println("failsafe: flight mode with no sticks/link for 1.5 s -> disarm.");
@@ -534,7 +536,8 @@ void printStatus()
                   kBatteryDividerFitted ? "" : " raw-reading-divider-not-fitted",
                   (double)kLowBatWarnVolts, (double)kLowBatCutoffVolts,
                   kBatteryDividerFitted ? "-enforced" : "-cutoff OFF until divider fitted (kBatteryDividerFitted)",
-                  kApSsid, kUdpPort, WiFi.softAPIP().toString().c_str(), (unsigned long)millis());
+                  apSsidStr.c_str(), kUdpPort, WiFi.softAPIP().toString().c_str(), (unsigned long)millis());
+    Serial.printf("udp_packets_received=%lu\n", (unsigned long)udpRxCount);
 }
 
 // --- Serial commands -------------------------------------------------------------------
@@ -759,6 +762,16 @@ void pollUdpFrom(WiFiUDP &sock)
         return;
     IPAddress remoteIp = sock.remoteIP();
     uint16_t remotePort = sock.remotePort();
+    udpRxCount++;
+    if (((buf[0] & 0xF0) == 0xF0) || udpRxCount <= 10 || (udpRxCount % 100 == 0))
+    {
+        Serial.printf("UDP rx #%lu from %s:%d len=%d hdr=0x%02X data=",
+                      (unsigned long)udpRxCount, remoteIp.toString().c_str(), remotePort, len, buf[0]);
+        int show = len < 24 ? len : 24;
+        for (int i = 0; i < show; i++)
+            Serial.printf("%02X ", buf[i]);
+        Serial.println();
+    }
 
     auto sendRaw = [&](const uint8_t *data, int n) {
         sock.beginPacket(remoteIp, remotePort);
@@ -915,11 +928,21 @@ void setup()
         calibrateImu();
 
     WiFi.mode(WIFI_AP);
-    WiFi.softAP(kApSsid, kApPassword);
+    {
+        uint8_t mac[6] = {0};
+        if (WiFi.softAPmacAddress(mac) && (mac[0] | mac[1] | mac[2] | mac[3] | mac[4] | mac[5]))
+        {
+            char ssidBuf[24];
+            snprintf(ssidBuf, sizeof(ssidBuf), "LiteWing_%02X%02X%02X%02X%02X%02X",
+                     mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+            apSsidStr = ssidBuf;
+        }
+    }
+    WiFi.softAP(apSsidStr.c_str(), kApPassword);
     udp.begin(kUdpPort);
     udpAlt.begin(kUdpAltPort);
     Serial.printf("wifi AP %s (pass %s) ip %s udp/%d (+%d) - join it, then open LiteWing app or send UDP text SET\n",
-                  kApSsid, kApPassword, WiFi.softAPIP().toString().c_str(), kUdpPort, kUdpAltPort);
+                  apSsidStr.c_str(), kApPassword, WiFi.softAPIP().toString().c_str(), kUdpPort, kUdpAltPort);
 
     lastCommandMs = millis();
     lastRampMs = millis();
