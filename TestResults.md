@@ -103,3 +103,12 @@ over a 115200 baud wire); a raw-termios probe read the same port clean
 (0 bytes idle). The capture window also likely expired before the phone
 could join the renamed AP and tap Link. Retest uses raw capture with the
 phone pre-joined and ready.
+
+Third link attempt: a synced 120 s raw capture with the phone pre-joined
+recorded **zero bytes / zero UDP packets** while Link was tapped — the app
+traffic never reached the drone. Root cause found in Espressif's
+`wifi_esp32.c` and LiteWing client docs: clients hardcode
+`udp://192.168.43.42`, but our AP was the ESP32 default `192.168.4.1`.
+Firmware now configures the SoftAP to `192.168.43.42/24` (gateway itself).
+Rebuilt/reflashed SUCCESS; raw-port `status` confirms
+`wifi AP LiteWing_B8BB11844DC1 udp/2390 ip 192.168.43.42`.

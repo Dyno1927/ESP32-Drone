@@ -100,7 +100,8 @@ instant full-60% hit.
   complementary roll/pitch attitude, gyro yaw.
 - Control: PID roll/pitch/yaw + X-mixer, 250 Hz loop, arm-gated, ground
   throttle cut, link-loss failsafe (1.5 s), IMU-fail disarm.
-- Wi-Fi: SoftAP `LiteWing_<MAC>` (generated at boot) / `12345678`, UDP drone port **2390** (2399 also
+- Wi-Fi: SoftAP `LiteWing_<MAC>` (generated at boot) / `12345678` at AP IP
+  **192.168.43.42** (the hardcoded LiteWing/ESP-Drone client URI), UDP drone port **2390** (2399 also
   listened on) — CRTP commander + link-echo packets with ESP-Drone 1-byte
   checksum (LiteWing/ESP-Drone family), or text
   `ARM`/`DISARM`/`ESTOP`/`PING`/`SET <t% roll pitch yawrate>`.

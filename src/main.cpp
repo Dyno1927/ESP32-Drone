@@ -938,6 +938,9 @@ void setup()
             apSsidStr = ssidBuf;
         }
     }
+    // LiteWing/ESP-Drone clients hardcode udp://192.168.43.42 - our AP must own that IP.
+    IPAddress apIp(192, 168, 43, 42);
+    WiFi.softAPConfig(apIp, apIp, IPAddress(255, 255, 255, 0));
     WiFi.softAP(apSsidStr.c_str(), kApPassword);
     udp.begin(kUdpPort);
     udpAlt.begin(kUdpAltPort);
