@@ -106,6 +106,11 @@ instant full-60% hit.
   checksum (LiteWing/ESP-Drone family), or text
   `ARM`/`DISARM`/`ESTOP`/`PING`/`SET <t% roll pitch yawrate>`.
   Serial `sticks ...` does the same on USB.
+- Web controller: `http://192.168.43.42/` in any phone browser (joystick pad,
+  throttle/yaw sliders, ARM/DISARM) — no app install. The LiteWing app still
+  fails to link: captured traffic shows it setting up CRTP logging (port 5)
+  blocks and TOC-style handshakes this firmware deliberately doesn't emulate;
+  the browser controller is the supported phone path.
 - Battery: divider→GPIO35 reading shown in `status`/`volt`; cutoff enforced
   only after fitting the divider + setting `kBatteryDividerFitted=true`.
 - Bench commands still work armed, in manual mode: `test <1-4>`, `m<n> <0-60>`,

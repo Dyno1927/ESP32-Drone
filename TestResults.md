@@ -127,3 +127,14 @@ with `arm refused` lines while the IMU is unwired).
 Rebuilt/reflashed SUCCESS. Laptop-over-Wi-Fi probe (joined the drone AP,
 DHCP 192.168.43.43/44): ping OK, echo exact-match PASS, plain F1 source
 PASS, phone-style FD source PASS, phone-style FC echo PASS, text PING→pong.
+
+Post-fix capture: FD source probes kept repeating even with the exact
+Crazyflie string, and the app's first packets in the window were CRTP
+logging (port 5, header 0x5D) block-setup packets — the LiteWing app wants
+Crazyflie log/TOC emulation before it declares a link. No alternative
+Play app speaks this protocol (ESP-Drone's listing is removed; Bitcraze
+Crazyflie Client is BLE/USB only). Instead the firmware now serves a
+browser controller at http://192.168.43.42/ (WebServer, pad + sliders +
+/arm /disarm /set endpoints). Laptop-over-Wi-Fi test: page serves,
+`/arm`→ERR (IMU unwired, correct), `/set` disarmed→ERR, `/disarm`→OK.
+Rebuilt/reflashed SUCCESS (hash verified).

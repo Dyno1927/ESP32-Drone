@@ -14,6 +14,7 @@
 #include <Wire.h>
 #include <WiFi.h>
 #include <WiFiUdp.h>
+#include <WebServer.h>
 
 #include <math.h>
 #include <stdlib.h>
@@ -141,10 +142,51 @@ MotorTestState motorTest;
 String serialBuffer;
 WiFiUDP udp;
 WiFiUDP udpAlt;
+WebServer webServer(80);
 String apSsidStr = "LiteWing_ESP32D001"; // replaced at boot with LiteWing_<MAC>
 uint32_t udpRxCount = 0;
 uint32_t lastArmRefuseMs = 0;
 uint32_t lastArmAttemptMs = 0;
+
+// Phone browser controller served at http://192.168.43.42/ (no app install needed).
+const char INDEX_HTML[] PROGMEM = R"rawliteral(
+<!DOCTYPE html>
+<html><head><meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>ESP32-Drone</title>
+<style>
+body{font-family:sans-serif;background:#111;color:#eee;text-align:center;margin:8px;touch-action:none}
+#pad{position:relative;width:280px;height:280px;margin:10px auto;background:#222;border:2px solid #555;border-radius:12px}
+#knob{position:absolute;width:56px;height:56px;border-radius:50%;background:#4af;left:112px;top:112px;pointer-events:none}
+.row{margin:10px} input[type=range]{width:280px}
+button{font-size:20px;padding:12px 24px;margin:6px;border-radius:10px;border:0}
+#armBtn{background:#2a2}#disBtn{background:#a22;color:#fff}
+#stat{color:#8f8;min-height:20px}
+</style></head><body>
+<h2>ESP32-Drone</h2>
+<div id="pad"><div id="knob"></div></div>
+<div>drag pad: roll/pitch (up = nose up)</div>
+<div class="row">Throttle <span id="tv">0</span>%<br><input id="thr" type="range" min="0" max="100" value="0"></div>
+<div class="row">Yaw <span id="yv">0</span><br><input id="yaw" type="range" min="-180" max="180" value="0"></div>
+<div><button id="armBtn">ARM</button><button id="disBtn">DISARM</button></div>
+<div id="stat">not armed - tap ARM (needs IMU wired + calibrated)</div>
+<script>
+var armed=false,t=0,r=0,p=0,y=0;
+var pad=document.getElementById('pad'),knob=document.getElementById('knob'),stat=document.getElementById('stat');
+function setPad(cx,cy){var b=pad.getBoundingClientRect();var x=(cx-b.left)/b.width*2-1,y2=(cy-b.top)/b.height*2-1;
+x=Math.max(-1,Math.min(1,x));y2=Math.max(-1,Math.min(1,y2));r=Math.round(x*30);p=Math.round(-y2*30);
+knob.style.left=(112+x*110)+'px';knob.style.top=(112+y2*110)+'px';}
+var down=false;
+pad.addEventListener('pointerdown',function(e){down=true;pad.setPointerCapture(e.pointerId);setPad(e.clientX,e.clientY);});
+pad.addEventListener('pointermove',function(e){if(down)setPad(e.clientX,e.clientY);});
+function endPad(){down=false;r=0;p=0;knob.style.left='112px';knob.style.top='112px';}
+pad.addEventListener('pointerup',endPad);pad.addEventListener('pointercancel',endPad);
+document.getElementById('thr').addEventListener('input',function(e){t=+e.target.value;document.getElementById('tv').textContent=t;});
+document.getElementById('yaw').addEventListener('input',function(e){y=+e.target.value;document.getElementById('yv').textContent=y;});
+document.getElementById('armBtn').onclick=function(){fetch('/arm').then(function(x){return x.text();}).then(function(s){stat.textContent=s;armed=s.indexOf('OK')===0;});};
+document.getElementById('disBtn').onclick=function(){armed=false;t=0;document.getElementById('thr').value=0;document.getElementById('tv').textContent='0';fetch('/disarm').then(function(x){return x.text();}).then(function(s){stat.textContent=s;});};
+setInterval(function(){if(armed){fetch('/set?t='+t+'&r='+r+'&p='+p+'&y='+y).catch(function(){});}},100);
+</script></body></html>
+)rawliteral";
 
 // --- Motors --------------------------------------------------------------------
 uint32_t percentToDuty(float percent)
@@ -522,6 +564,7 @@ void printHelp()
     Serial.println("  imu / imu stream        IMU sample / stream 10 Hz");
     Serial.println("  calibrate               re-zero IMU (disarmed, level, still ~2 s)");
     Serial.println("wifi: join LiteWing_<MAC> AP (pass 12345678), drone UDP port 2390 (2399 also listened).");
+    Serial.println("web: open http://192.168.43.42/ in phone browser for joystick controller.");
     Serial.println("  CRTP commander packets (app) or text: ARM, DISARM, ESTOP, PING,");
     Serial.println("  SET <t% roll pitch yawrate>   e.g. SET 40 0 0 0");
     Serial.println("failsafe: flight mode with no sticks/link for 1.5 s -> disarm.");
@@ -958,6 +1001,25 @@ void setup()
     WiFi.softAP(apSsidStr.c_str(), kApPassword);
     udp.begin(kUdpPort);
     udpAlt.begin(kUdpAltPort);
+    webServer.on("/", HTTP_GET, []() { webServer.send(200, "text/html", INDEX_HTML); });
+    webServer.on("/arm", HTTP_GET, []() {
+        bool ok = armDrone();
+        webServer.send(200, "text/plain", ok ? "OK ARMED" : "ERR arm refused (imu/cal/level)");
+    });
+    webServer.on("/disarm", HTTP_GET, []() {
+        disarmDrone("web command");
+        webServer.send(200, "text/plain", "OK DISARMED");
+    });
+    webServer.on("/set", HTTP_GET, []() {
+        float t = webServer.hasArg("t") ? webServer.arg("t").toFloat() : 0.0f;
+        float r = webServer.hasArg("r") ? webServer.arg("r").toFloat() : 0.0f;
+        float p = webServer.hasArg("p") ? webServer.arg("p").toFloat() : 0.0f;
+        float y = webServer.hasArg("y") ? webServer.arg("y").toFloat() : 0.0f;
+        handleLinkSetpoint(t, r, p, y, false);
+        webServer.send(200, "text/plain", armedState ? "OK" : "ERR not armed");
+    });
+    webServer.begin();
+    Serial.println("web controller at http://192.168.43.42/");
     Serial.printf("wifi AP %s (pass %s) ip %s udp/%d (+%d) - join it, then open LiteWing app or send UDP text SET\n",
                   apSsidStr.c_str(), kApPassword, WiFi.softAPIP().toString().c_str(), kUdpPort, kUdpAltPort);
 
@@ -989,6 +1051,7 @@ void loop()
     }
 
     pollUdp();
+    webServer.handleClient();
 
     if (imuReady && (nowMs - lastControlMs) >= kControlPeriodMs)
         controlTick(nowMs);
