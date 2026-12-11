@@ -20,10 +20,10 @@ drone bench-test firmware").
   (302469/1310720 B).
 - `pio run -t upload --upload-port /dev/ttyUSB0` — **SUCCESS**, hash
   verified (302832 bytes written), board hard-reset into the new firmware.
-- Note: `src/test.c` is an unrelated 16-byte scratch file
-  (`#include <Ardi`) that appeared in `src/` mid-session. I left it on disk
-  untouched/untracked and excluded it via `build_src_filter` in
-  `platformio.ini`. Delete it whenever — nothing depends on it.
+- Note: `src/test.c` was an unrelated 16-byte scratch file
+  (`#include <Ardi`) that appeared in `src/` mid-session. I left it untouched
+  and excluded it via `build_src_filter` so the build could proceed; its
+  owner removed it afterwards and the filter was then dropped.
 
 ## Serial checks (props off, motor battery disconnected, IMU not wired yet)
 
