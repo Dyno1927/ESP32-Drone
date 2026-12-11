@@ -822,8 +822,8 @@ void pollUdpFrom(WiFiUDP &sock)
         {
             uint8_t resp[33];
             memset(resp, 0, sizeof(resp));
-            resp[0] = 0xF1;
-            const char *id = "Bitcraze Crazyflie ESP32-Drone";
+            resp[0] = buf[0]; // mirror request header, as Crazyflie crtpservice reuses the packet
+            const char *id = "Bitcraze Crazyflie"; // exact string clients check for
             memcpy(resp + 1, id, strlen(id));
             uint32_t sum = 0;
             for (int i = 0; i < 32; i++)
