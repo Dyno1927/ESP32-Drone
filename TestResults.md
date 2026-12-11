@@ -112,3 +112,18 @@ traffic never reached the drone. Root cause found in Espressif's
 Firmware now configures the SoftAP to `192.168.43.42/24` (gateway itself).
 Rebuilt/reflashed SUCCESS; raw-port `status` confirms
 `wifi AP LiteWing_B8BB11844DC1 udp/2390 ip 192.168.43.42`.
+
+Fourth link attempt (the real protocol bug): with the correct IP, a synced
+raw capture showed the phone app streaming commander packets plus repeated
+`FD 00 FD` probes from 192.168.43.43:2399. `0xFD` is CRTP port 15 with
+reserved bits set — channel is only the low 2 bits (=1, source), but the
+firmware masked the low nibble (13) and silently dropped every source
+probe, so the app never got its "drone found" reply. Fixed: channel =
+header & 0x03 for link + commander ports; source reply payload now
+`Bitcraze Crazyflie ESP32-Drone` (33 bytes incl. checksum); arm-refusal
+serial prints rate-limited to 1/s and auto-arm attempts throttled to
+2/s (the app streams setpoints continuously, previously flooding serial
+with `arm refused` lines while the IMU is unwired).
+Rebuilt/reflashed SUCCESS. Laptop-over-Wi-Fi probe (joined the drone AP,
+DHCP 192.168.43.43/44): ping OK, echo exact-match PASS, plain F1 source
+PASS, phone-style FD source PASS, phone-style FC echo PASS, text PING→pong.

@@ -143,6 +143,8 @@ WiFiUDP udp;
 WiFiUDP udpAlt;
 String apSsidStr = "LiteWing_ESP32D001"; // replaced at boot with LiteWing_<MAC>
 uint32_t udpRxCount = 0;
+uint32_t lastArmRefuseMs = 0;
+uint32_t lastArmAttemptMs = 0;
 
 // --- Motors --------------------------------------------------------------------
 uint32_t percentToDuty(float percent)
@@ -199,20 +201,27 @@ bool armDrone()
         Serial.println("already armed");
         return true;
     }
+    uint32_t nowMs = millis();
+    auto refuse = [&](const char *msg) -> bool {
+        if (nowMs - lastArmRefuseMs > 1000)
+        {
+            lastArmRefuseMs = nowMs;
+            Serial.println(msg);
+        }
+        return false;
+    };
     if (!imuReady)
-    {
-        Serial.println("arm refused: IMU not ready");
-        return false;
-    }
+        return refuse("arm refused: IMU not ready");
     if (!imuCalibrated)
-    {
-        Serial.println("arm refused: IMU not calibrated (send `calibrate` disarmed)");
-        return false;
-    }
+        return refuse("arm refused: IMU not calibrated (send `calibrate` disarmed)");
     if (attitudeValid && (fabsf(attitudeRollDeg) > 30.0f || fabsf(attitudePitchDeg) > 30.0f))
     {
-        Serial.printf("arm refused: not level (roll=%.1f pitch=%.1f)\n",
-                      (double)attitudeRollDeg, (double)attitudePitchDeg);
+        if (nowMs - lastArmRefuseMs > 1000)
+        {
+            lastArmRefuseMs = nowMs;
+            Serial.printf("arm refused: not level (roll=%.1f pitch=%.1f)\n",
+                          (double)attitudeRollDeg, (double)attitudePitchDeg);
+        }
         return false;
     }
     armedState = true;
@@ -745,6 +754,10 @@ void handleLinkSetpoint(float thrustPct, float rollDeg, float pitchDeg, float ya
     {
         if (!allowAutoArm)
             return;
+        uint32_t nowMs = millis();
+        if (nowMs - lastArmAttemptMs < 500)
+            return; // apps stream setpoints at ~100 Hz; don't re-attempt arm every packet
+        lastArmAttemptMs = nowMs;
         if (!armDrone())
             return;
     }
@@ -796,10 +809,11 @@ void pollUdpFrom(WiFiUDP &sock)
     }
 
     // Link layer (port 15): ch0 = echo (reply unaltered), ch1 = source (reply with id).
-    // The app's Link button probes with an echo packet - no reply, no link.
+    // The app's Link button probes with echo/source packets - no reply, no link.
+    // NB: channel is only the low 2 bits; apps set reserved bits 2-3 (e.g. source probe = 0xFD).
     if ((buf[0] & 0xF0) == 0xF0)
     {
-        uint8_t channel = buf[0] & 0x0F;
+        uint8_t channel = buf[0] & 0x03;
         if (channel == 0)
         {
             sendRaw(buf, len);
@@ -809,7 +823,7 @@ void pollUdpFrom(WiFiUDP &sock)
             uint8_t resp[33];
             memset(resp, 0, sizeof(resp));
             resp[0] = 0xF1;
-            const char *id = "ESP32-Drone";
+            const char *id = "Bitcraze Crazyflie ESP32-Drone";
             memcpy(resp + 1, id, strlen(id));
             uint32_t sum = 0;
             for (int i = 0; i < 32; i++)
@@ -823,7 +837,7 @@ void pollUdpFrom(WiFiUDP &sock)
     // Commander (port 0x30, ch 0). ESP-Drone layout (checksummed packets):
     // roll f32 @1, negative-pitch f32 @5, yaw f32 @9, thrust u16 @13.
     // Fallback standard Crazyflie layout (no checksum): thrust u16 @1, roll @3, pitch @7, yaw @11.
-    if (crtpLen >= 15 && (buf[0] & 0xF0) == 0x30 && (buf[0] & 0x0F) == 0)
+    if (crtpLen >= 15 && (buf[0] & 0xF0) == 0x30 && (buf[0] & 0x03) == 0)
     {
         float roll = 0, pitch = 0, yaw = 0;
         uint16_t thrustRaw = 0;
