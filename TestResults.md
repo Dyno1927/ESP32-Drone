@@ -71,3 +71,23 @@ attitude + PID/X-mixer + SoftAP/UDP CRTP+text + failsafes + battery ADC).
   Flight-arm correctly refuses until it's present + calibrated.
 - `volt` reads 0.44 V raw (no divider fitted to GPIO35); low-battery cutoff
   stays OFF until `kBatteryDividerFitted=true` after fitting + calibration.
+
+## App-link fix (2026-12-11, later)
+
+Phone joined `ESP32-Drone` AP fine, but LiteWing app Link said "no drone
+found". Causes found against Espressif's ESP-Drone communication docs and
+Crazyflie CRTP link spec, all fixed in firmware:
+
+1. Drone-side UDP port is **2390** (2399 is the app's port). Firmware now
+   listens on 2390 primary + 2399 secondary.
+2. Link probe = CRTP port 15 ch0 **echo** packet: firmware now echoes it
+   back unaltered, and answers ch1 source probes with an id packet.
+3. ESP-Drone packets carry a trailing 1-byte checksum (sum mod 256) and
+   commander layout roll/−pitch/yaw/thrust — parser updated (standard
+   Crazyflie layout kept as no-checksum fallback).
+
+Rebuilt + reflashed SUCCESS (hash verified); serial sanity clean
+(ping/status/imu-refusal/disarm all single-response). Live app-link
+retest is with the phone on the AP — a laptop-side python echo probe
+(`/tmp/opencode/udp_link_test.py`) is ready if needed; not run because
+the laptop's Wi-Fi is on the home network, not the drone AP.

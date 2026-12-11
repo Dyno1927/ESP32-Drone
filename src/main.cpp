@@ -7,7 +7,8 @@
 // throttle cut below kGroundCutoffPercent, link-loss failsafe, bench-motor
 // commands capped at 60%. Serial console (115200) gives bench commands;
 // Wi-Fi SoftAP + UDP gives phone control (CRTP-style commander packets on
-// port 2399, plus a simple text protocol on the same port - see help).
+// Wi-Fi SoftAP + UDP on drone port 2390 (app side 2399), CRTP commander/echo
+// packets plus a simple text protocol on the same port - see help).
 
 #include <Arduino.h>
 #include <Wire.h>
@@ -63,7 +64,8 @@ constexpr uint32_t kLinkTimeoutMs = 1500;
 
 constexpr const char *kApSsid = "ESP32-Drone";
 constexpr const char *kApPassword = "12345678";
-constexpr uint16_t kUdpPort = 2399; // ESP-Drone/LiteWing-family UDP port
+constexpr uint16_t kUdpPort = 2390;    // drone-side ESP-Drone/LiteWing UDP port
+constexpr uint16_t kUdpAltPort = 2399; // app-side port; also listened on, for robustness
 
 struct ImuSample
 {
@@ -138,6 +140,7 @@ uint32_t lastBatteryMs = 0;
 MotorTestState motorTest;
 String serialBuffer;
 WiFiUDP udp;
+WiFiUDP udpAlt;
 
 // --- Motors --------------------------------------------------------------------
 uint32_t percentToDuty(float percent)
@@ -507,7 +510,7 @@ void printHelp()
     Serial.println("  throttle <0-60>        bench: all motors (armed, manual mode)");
     Serial.println("  imu / imu stream        IMU sample / stream 10 Hz");
     Serial.println("  calibrate               re-zero IMU (disarmed, level, still ~2 s)");
-    Serial.println("wifi: join ESP32-Drone (pass 12345678), UDP port 2399.");
+    Serial.println("wifi: join ESP32-Drone (pass 12345678), drone UDP port 2390 (2399 also listened).");
     Serial.println("  CRTP commander packets (app) or text: ARM, DISARM, ESTOP, PING,");
     Serial.println("  SET <t% roll pitch yawrate>   e.g. SET 40 0 0 0");
     Serial.println("failsafe: flight mode with no sticks/link for 1.5 s -> disarm.");
@@ -745,24 +748,86 @@ void handleLinkSetpoint(float thrustPct, float rollDeg, float pitchDeg, float ya
     applyStickSetpoint(thrustPct, rollDeg, pitchDeg, yawRateDps);
 }
 
-void pollUdp()
+void pollUdpFrom(WiFiUDP &sock)
 {
-    int packetSize = udp.parsePacket();
+    int packetSize = sock.parsePacket();
     if (packetSize <= 0)
         return;
     uint8_t buf[128];
-    int len = udp.read(buf, sizeof(buf));
+    int len = sock.read(buf, sizeof(buf));
     if (len <= 0)
         return;
+    IPAddress remoteIp = sock.remoteIP();
+    uint16_t remotePort = sock.remotePort();
 
-    // CRTP commander (port 0x30, channel 0): <hdr u8><thrust u16le><roll f32><pitch f32><yawRate f32>
-    if (len >= 15 && (buf[0] & 0xF0) == 0x30 && (buf[0] & 0x0F) == 0)
+    auto sendRaw = [&](const uint8_t *data, int n) {
+        sock.beginPacket(remoteIp, remotePort);
+        sock.write(data, n);
+        sock.endPacket();
+    };
+
+    // ESP-Drone UDP packets carry a 1-byte checksum (sum of all preceding
+    // bytes mod 256) after the CRTP packet. Detect and strip it.
+    int crtpLen = len;
+    bool hasChecksum = false;
+    if (len >= 2)
     {
-        uint16_t thrustRaw = (uint16_t)buf[1] | ((uint16_t)buf[2] << 8);
+        uint32_t sum = 0;
+        for (int i = 0; i < len - 1; i++)
+            sum += buf[i];
+        if ((sum % 256) == buf[len - 1])
+        {
+            crtpLen = len - 1;
+            hasChecksum = true;
+        }
+    }
+
+    // Link layer (port 15): ch0 = echo (reply unaltered), ch1 = source (reply with id).
+    // The app's Link button probes with an echo packet - no reply, no link.
+    if ((buf[0] & 0xF0) == 0xF0)
+    {
+        uint8_t channel = buf[0] & 0x0F;
+        if (channel == 0)
+        {
+            sendRaw(buf, len);
+        }
+        else if (channel == 1)
+        {
+            uint8_t resp[33];
+            memset(resp, 0, sizeof(resp));
+            resp[0] = 0xF1;
+            const char *id = "ESP32-Drone";
+            memcpy(resp + 1, id, strlen(id));
+            uint32_t sum = 0;
+            for (int i = 0; i < 32; i++)
+                sum += resp[i];
+            resp[32] = (uint8_t)(sum % 256);
+            sendRaw(resp, 33);
+        }
+        return; // ch2 sink / ch3 null packets are dropped
+    }
+
+    // Commander (port 0x30, ch 0). ESP-Drone layout (checksummed packets):
+    // roll f32 @1, negative-pitch f32 @5, yaw f32 @9, thrust u16 @13.
+    // Fallback standard Crazyflie layout (no checksum): thrust u16 @1, roll @3, pitch @7, yaw @11.
+    if (crtpLen >= 15 && (buf[0] & 0xF0) == 0x30 && (buf[0] & 0x0F) == 0)
+    {
         float roll = 0, pitch = 0, yaw = 0;
-        memcpy(&roll, buf + 3, 4);
-        memcpy(&pitch, buf + 7, 4);
-        memcpy(&yaw, buf + 11, 4);
+        uint16_t thrustRaw = 0;
+        if (hasChecksum)
+        {
+            memcpy(&roll, buf + 1, 4);
+            memcpy(&pitch, buf + 5, 4);
+            memcpy(&yaw, buf + 9, 4);
+            thrustRaw = (uint16_t)buf[13] | ((uint16_t)buf[14] << 8);
+        }
+        else
+        {
+            thrustRaw = (uint16_t)buf[1] | ((uint16_t)buf[2] << 8);
+            memcpy(&roll, buf + 3, 4);
+            memcpy(&pitch, buf + 7, 4);
+            memcpy(&yaw, buf + 11, 4);
+        }
         float thrustPct = (float)thrustRaw / 65535.0f * 100.0f;
         handleLinkSetpoint(thrustPct, roll * kCrtpRollSign, pitch * kCrtpPitchSign, yaw * kCrtpYawSign, true);
         return;
@@ -806,10 +871,16 @@ void pollUdp()
     }
     if (reply.length() > 0)
     {
-        udp.beginPacket(udp.remoteIP(), udp.remotePort());
-        udp.write((const uint8_t *)reply.c_str(), reply.length());
-        udp.endPacket();
+        sock.beginPacket(remoteIp, remotePort);
+        sock.write((const uint8_t *)reply.c_str(), reply.length());
+        sock.endPacket();
     }
+}
+
+void pollUdp()
+{
+    pollUdpFrom(udp);
+    pollUdpFrom(udpAlt);
 }
 
 // --- Entry points ----------------------------------------------------------------------------
@@ -846,8 +917,9 @@ void setup()
     WiFi.mode(WIFI_AP);
     WiFi.softAP(kApSsid, kApPassword);
     udp.begin(kUdpPort);
-    Serial.printf("wifi AP %s (pass %s) ip %s udp/%d - join it, then open LiteWing app or send UDP text SET\n",
-                  kApSsid, kApPassword, WiFi.softAPIP().toString().c_str(), kUdpPort);
+    udpAlt.begin(kUdpAltPort);
+    Serial.printf("wifi AP %s (pass %s) ip %s udp/%d (+%d) - join it, then open LiteWing app or send UDP text SET\n",
+                  kApSsid, kApPassword, WiFi.softAPIP().toString().c_str(), kUdpPort, kUdpAltPort);
 
     lastCommandMs = millis();
     lastRampMs = millis();

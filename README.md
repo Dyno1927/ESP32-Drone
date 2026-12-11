@@ -100,9 +100,11 @@ instant full-60% hit.
   complementary roll/pitch attitude, gyro yaw.
 - Control: PID roll/pitch/yaw + X-mixer, 250 Hz loop, arm-gated, ground
   throttle cut, link-loss failsafe (1.5 s), IMU-fail disarm.
-- Wi-Fi: SoftAP `ESP32-Drone` / `12345678`, UDP 2399 — CRTP commander packets
-  (LiteWing/ESP-Drone family) or text `ARM`/`DISARM`/`ESTOP`/`PING`/
-  `SET <t% roll pitch yawrate>`. Serial `sticks ...` does the same on USB.
+- Wi-Fi: SoftAP `ESP32-Drone` / `12345678`, UDP drone port **2390** (2399 also
+  listened on) — CRTP commander + link-echo packets with ESP-Drone 1-byte
+  checksum (LiteWing/ESP-Drone family), or text
+  `ARM`/`DISARM`/`ESTOP`/`PING`/`SET <t% roll pitch yawrate>`.
+  Serial `sticks ...` does the same on USB.
 - Battery: divider→GPIO35 reading shown in `status`/`volt`; cutoff enforced
   only after fitting the divider + setting `kBatteryDividerFitted=true`.
 - Bench commands still work armed, in manual mode: `test <1-4>`, `m<n> <0-60>`,
