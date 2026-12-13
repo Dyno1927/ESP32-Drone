@@ -7,6 +7,10 @@ nobody flies a first build on vibes, so this repo starts with the boring,
 important part: **phase A bench firmware** that proves every motor and the
 IMU over USB serial before any flight code exists.
 
+> Note: this is a school project that was vibe-coded with AI assistance.
+> Treat it as a bench/learning project, not flight-ready software — read
+> Safety first below before powering anything.
+
 ## ⚠️ Safety first
 
 - **Props off for everything in this phase.** No exceptions, no "just a quick
