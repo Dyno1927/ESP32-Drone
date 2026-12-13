@@ -13,13 +13,13 @@ IMU over USB serial before any flight code exists.
   spin to check" with a prop on.
 - Motors are off at boot and stay off until you arm. Built-in LED **on =
   armed**.
-- Throttle is hard-capped at **60%** in `src/main.cpp`
+- Throttle is hard-capped at **60%** in `Src/Main.cpp`
   (`kMaxBenchThrottlePercent`). Raise it only with props off and a reason.
 - `disarm` / `estop` cuts power instantly. If motors are commanded and no
   serial command arrives for 10 s, the drone auto-disarms (`ping` resets
   that timer).
 - Fit the flyback diodes, gate pull-downs and gate resistors listed in
-  [PinMapping.md](PinMapping.md) before battery-powered runs. The wiring
+  [PinMapping.md](Docs/PinMapping.md) before battery-powered runs. The wiring
   diagram alone will eventually kill a MOSFET.
 - Bench power: ESP32 from **USB**, battery to the motors only, common GND.
   Don't feed a 1S LiPo into the DevKit 3V3 pin expecting regulation.
@@ -29,7 +29,7 @@ IMU over USB serial before any flight code exists.
 | Part | Notes |
 |------|-------|
 | ESP32 DevKit V1 (30-pin) | CP210x USB-serial, `/dev/ttyUSB0` on my laptop |
-| MPU6050 | I2C, address 0x68, SDA=GPIO21 / SCL=GPIO22 — see [PinMapping.md](PinMapping.md) |
+| MPU6050 | I2C, address 0x68, SDA=GPIO21 / SCL=GPIO22 — see [PinMapping.md](Docs/PinMapping.md) |
 | 4× IRLZ44N | logic-level N-MOSFET, low-side switching (details in PinMapping) |
 | 4× brushed coreless motors | 20 kHz PWM from GPIO12/13/14/15 |
 | 1S 3.7 V LiPo | motors only during bench tests |
@@ -68,7 +68,7 @@ instant full-60% hit.
 
 ## My bench test order
 
-1. Wiring fitted per [PinMapping.md](PinMapping.md) (diodes + pull-downs!),
+1. Wiring fitted per [PinMapping.md](Docs/PinMapping.md) (diodes + pull-downs!),
    props **off**, ESP32 on USB, battery connected for motors, common GND.
 2. `status` — disarmed, all outputs 0%. `imu` — sane gravity on Z (~±1 g,
    sign depends on orientation), gyro near 0 after boot calibration.
@@ -94,7 +94,7 @@ instant full-60% hit.
   confirm `--upload-port /dev/ttyUSB0`, and make sure nothing is holding
   GPIO12 high at reset.
 
-## Flight firmware (current `src/main.cpp`)
+## Flight firmware (current `Src/Main.cpp`)
 
 - IMU: MPU6050 (probes 0x68/0x69 — tie AD0→GND for a fixed 0x68), calibration,
   complementary roll/pitch attitude, gyro yaw.
@@ -104,7 +104,7 @@ instant full-60% hit.
   IMU vertical integration zeroed at arm, releases below 1.20 m estimate).
   No barometer/ToF fitted, so this is an inertial estimate — keep the
   school demo low regardless.
-- Wi-Fi: SoftAP `LiteWing_<MAC>` (generated at boot) / `12345678` at AP IP
+- Wi-Fi: SoftAP `LiteWing_<MAC>` (generated at boot) , password in `Include/Secrets.h` (gitignored), at AP IP
   **192.168.43.42** (the hardcoded LiteWing/ESP-Drone client URI), UDP drone port **2390** (2399 also
   listened on) — CRTP commander + link-echo packets with ESP-Drone 1-byte
   checksum (LiteWing/ESP-Drone family), or text
@@ -120,14 +120,15 @@ instant full-60% hit.
 - Bench commands still work armed, in manual mode: `test <1-4>`, `m<n> <0-60>`,
   `throttle <0-60>` (60% cap).
 - Not yet hardware-verified: IMU readout (not detected on the bench —
-  wire per `PinMapping.md`, VCC=3V3 only), motor currents/directions
+  wire per `Docs/PinMapping.md`, VCC=3V3 only), motor currents/directions
   (battery disconnected), app packet compatibility (capture first, props off).
 
 ## Project map
 
 - `platformio.ini` — esp32dev + Arduino @ espressif32 6.9.0, monitor 115200
-- `src/main.cpp` — bench firmware: safe motor PWM, serial commands, MPU6050
-- `PinMapping.md` — every wire, plus the parts the diagram forgot
-- `HardwareAudit.md` — full pre-flight audit: battery verdicts, corrected
+- `Src/Main.cpp` — bench firmware: safe motor PWM, serial commands, MPU6050
+- `Docs/PinMapping.md` — every wire, plus the parts the diagram forgot
+- `Docs/HardwareAudit.md` — full pre-flight audit: battery verdicts, corrected
   diagrams, ESP-Drone/LiteWing compatibility, firmware architecture, test gates
-- `TestResults.md` — phase A build/flash/serial verification log
+- `Docs/TestResults.md` — phase A build/flash/serial verification log
+- `Include/Secrets.h` — local AP password (gitignored; see `Secrets.h.example`)

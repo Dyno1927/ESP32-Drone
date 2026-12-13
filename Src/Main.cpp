@@ -20,6 +20,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "Secrets.h" // AP credentials (gitignored)
+
 // --- Pins -------------------------------------------------------------------
 constexpr uint8_t kMotorPins[4] = {12, 13, 14, 15}; // M1 FR, M2 BR, M3 BL, M4 FL
 constexpr uint8_t kMotorCount = 4;
@@ -65,8 +67,7 @@ constexpr uint32_t kBenchAutoDisarmMs = 10000;
 constexpr uint32_t kControlPeriodMs = 4; // 250 Hz target
 constexpr uint32_t kLinkTimeoutMs = 1500;
 
-constexpr const char *kApSsid = "ESP32-Drone";
-constexpr const char *kApPassword = "12345678";
+constexpr const char *kApPassword = ESPDRONE_AP_PASSWORD;
 constexpr uint16_t kUdpPort = 2390;    // drone-side ESP-Drone/LiteWing UDP port
 constexpr uint16_t kUdpAltPort = 2399; // app-side port; also listened on, for robustness
 
@@ -688,7 +689,7 @@ void printHelp()
     Serial.println("  imu / imu stream        IMU sample / stream 10 Hz (re-probes if not found at boot)");
     Serial.println("  scan                    I2C scan: configured pins + swapped SCL/SDA diagnostic");
     Serial.println("  calibrate               re-zero IMU (disarmed, level, still ~2 s)");
-    Serial.println("wifi: join LiteWing_<MAC> AP (pass 12345678), drone UDP port 2390 (2399 also listened).");
+    Serial.println("wifi: join LiteWing_<MAC> AP (pass " ESPDRONE_AP_PASSWORD "), drone UDP port 2390 (2399 also listened).");
     Serial.println("web: open http://192.168.43.42/ in phone browser for joystick controller.");
     Serial.println("  CRTP commander packets (app) or text: ARM, DISARM, ESTOP, PING,");
     Serial.println("  SET <t% roll pitch yawrate>   e.g. SET 40 0 0 0");
